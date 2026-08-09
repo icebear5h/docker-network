@@ -1,63 +1,60 @@
-#include <arpa/inet.h>
-#include <errno.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <sys/types.h>
 #include <unistd.h>
+#include <errno.h>
+
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <netdb.h>
 
 #define MYPORT "1738"
 #define BACKLOG 10
 
-static void *get_in_addr(struct sockaddr *address) {
-    if (address->sa_family == AF_INET) {
-        return &(((struct sockaddr_in *)address)->sin_addr);
+void *get_in_addr(struct sockaddr *addr) {
+    if (addr->sa_family == AF_INET) {
+        return &(((struct sockaddr_in*) addr)->sin_addr);
     }
-
-    return &(((struct sockaddr_in6 *)address)->sin6_addr);
+    return &(((struct sockaddr_in6*) addr)->sin6_addr);
 }
 
 int main(void) {
-    int listener;
+    int sockfd, new_fd;
+    struct addrinfo hints, *servinfo, *p;
+    struct sockaddr_storage their_addr;
+    socklen_t sin_size;
     int yes = 1;
-    int status;
-    struct addrinfo hints;
-    struct addrinfo *server_info;
-    struct addrinfo *candidate;
+    int rv;
+    char s[INET6_ADDRSTRLEN];
+    const char message[] = "Hello from the Beej TCP server running in Docker!";
 
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = AI_PASSIVE;
 
-    status = getaddrinfo(NULL, MYPORT, &hints, &server_info);
-    if (status != 0) {
-        fprintf(stderr, "getaddrinfo: %s\n", gai_strerror(status));
+    if ((rv = getaddrinfo(NULL, MYPORT, &hints, &servinfo)) != 0) {
+        fprintf(stderr, "getaddrinfo: %s\n", gai_strerror(rv));
         return 1;
     }
 
-    for (candidate = server_info; candidate != NULL; candidate = candidate->ai_next) {
-        listener = socket(candidate->ai_family,
-                          candidate->ai_socktype,
-                          candidate->ai_protocol);
-        if (listener == -1) {
+    for (p = servinfo; p != NULL; p = p->ai_next) {
+        if ((sockfd = socket(p->ai_family, p->ai_socktype, p->ai_protocol)) == -1) {
             perror("server: socket");
             continue;
         }
 
-        if (setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes) == -1) {
+        if (setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes) == -1) {
             perror("server: setsockopt");
-            close(listener);
-            freeaddrinfo(server_info);
+            close(sockfd);
+            freeaddrinfo(servinfo);
             return 1;
         }
 
-        if (bind(listener, candidate->ai_addr, candidate->ai_addrlen) == -1) {
-            close(listener);
+        if (bind(sockfd, p->ai_addr, p->ai_addrlen) == -1) {
+            close(sockfd);
             perror("server: bind");
             continue;
         }
@@ -65,32 +62,26 @@ int main(void) {
         break;
     }
 
-    freeaddrinfo(server_info);
+    freeaddrinfo(servinfo);
 
-    if (candidate == NULL) {
+    if (p == NULL) {
         fprintf(stderr, "server: failed to bind\n");
         return 2;
     }
 
-    if (listen(listener, BACKLOG) == -1) {
+    if (listen(sockfd, BACKLOG) == -1) {
         perror("server: listen");
-        close(listener);
+        close(sockfd);
         return 1;
     }
 
     printf("server: waiting for connections on port %s\n", MYPORT);
     fflush(stdout);
 
-    for (;;) {
-        struct sockaddr_storage client_address;
-        socklen_t address_size = sizeof client_address;
-        char address_text[INET6_ADDRSTRLEN];
-        const char message[] = "Hello from the Beej TCP server running in Docker!";
-
-        int connection = accept(listener,
-                                (struct sockaddr *)&client_address,
-                                &address_size);
-        if (connection == -1) {
+    while (1) {
+        sin_size = sizeof their_addr;
+        new_fd = accept(sockfd, (struct sockaddr *)&their_addr, &sin_size);
+        if (new_fd == -1) {
             if (errno == EINTR) {
                 continue;
             }
@@ -98,17 +89,17 @@ int main(void) {
             continue;
         }
 
-        inet_ntop(client_address.ss_family,
-                  get_in_addr((struct sockaddr *)&client_address),
-                  address_text,
-                  sizeof address_text);
-        printf("server: connection from %s\n", address_text);
+        inet_ntop(their_addr.ss_family,
+                  get_in_addr((struct sockaddr *)&their_addr),
+                  s,
+                  sizeof s);
+        printf("server: connection from %s\n", s);
         fflush(stdout);
 
-        if (send(connection, message, strlen(message), 0) == -1) {
+        if (send(new_fd, message, strlen(message), 0) == -1) {
             perror("server: send");
         }
 
-        close(connection);
+        close(new_fd);
     }
 }
